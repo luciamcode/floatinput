@@ -1,0 +1,6 @@
+{
+  "name": "フロート入力",
+  "description": "キーボード出現に連動するフローティング入力スペース。入力エリア自動判定・挿入、未検出時のクリップボードコピー、送信履歴のローカル保存と再利用に対応。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
