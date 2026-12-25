@@ -182,7 +182,8 @@ class FloatInputAccessibilityService : AccessibilityService() {
                 padSize = currentPrefs.padSize,
                 history = currentHistory,
                 imeHeightPx = imeHeight,
-                focusImmediately = false
+                focusImmediately = false,
+                startExpanded = false
             )
         } else if (!isImeVisible && !overlayController.isEditingInOverlay) {
             overlayController.hide()
@@ -522,7 +523,8 @@ class FloatInputAccessibilityService : AccessibilityService() {
             padSize = currentPrefs.padSize,
             history = currentHistory,
             imeHeightPx = detectImeHeightPx(),
-            focusImmediately = true
+            focusImmediately = true,
+            startExpanded = true
         )
     }
 

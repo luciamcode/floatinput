@@ -21,6 +21,7 @@ import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -45,6 +46,9 @@ class FloatingOverlayController(
         context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
 
     private var rootView: View? = null
+    private var padView: View? = null
+    private var bubbleView: TextView? = null
+    private var isExpanded: Boolean = false
     private var layoutParams: WindowManager.LayoutParams? = null
     private var statusBadgeView: TextView? = null
     private var draftEditText: EditText? = null
@@ -64,14 +68,18 @@ class FloatingOverlayController(
         get() = rootView != null
 
     val isEditingInOverlay: Boolean
-        get() = isShowing && isFocusableMode
+        get() = isShowing && isExpanded && isFocusableMode
+
+    val isPadExpanded: Boolean
+        get() = isShowing && isExpanded
 
     fun show(
         targetLabel: String?,
         padSize: FloatingPadSize,
         history: List<SentHistoryEntity>,
         imeHeightPx: Int = 0,
-        focusImmediately: Boolean = false
+        focusImmediately: Boolean = false,
+        startExpanded: Boolean = false
     ) {
         currentTargetLabel = targetLabel
         currentPadSize = padSize
@@ -81,8 +89,13 @@ class FloatingOverlayController(
         }
 
         if (rootView == null) {
+            isExpanded = startExpanded
             val view = buildOverlayView()
-            val params = createLayoutParams(imeHeightPx = lastImeHeightPx, focusable = focusImmediately)
+            val params = createLayoutParams(
+                imeHeightPx = lastImeHeightPx,
+                focusable = focusImmediately && startExpanded,
+                expanded = startExpanded
+            )
             val added = runCatching {
                 windowManager.addView(view, params)
                 true
@@ -92,12 +105,17 @@ class FloatingOverlayController(
 
             rootView = view
             layoutParams = params
-            isFocusableMode = focusImmediately
+            isFocusableMode = focusImmediately && startExpanded
             OverlayServiceState.setOverlayVisible(true)
+            applyExpandedState()
         } else {
-            updatePositionAboveIme(lastImeHeightPx)
-            if (focusImmediately && !isFocusableMode) {
-                setWindowFocusable(true)
+            if (startExpanded && !isExpanded) {
+                expand(focusDraft = focusImmediately)
+            } else {
+                updatePositionAboveIme(lastImeHeightPx)
+                if (focusImmediately && isExpanded && !isFocusableMode) {
+                    setWindowFocusable(true)
+                }
             }
         }
 
@@ -105,9 +123,54 @@ class FloatingOverlayController(
         applyPadSize(padSize)
         renderHistoryChips(history)
 
-        if (focusImmediately) {
+        if (focusImmediately && isExpanded) {
             focusDraftInput()
         }
+    }
+
+    /** Expand the small bubble into the full input pad. */
+    fun expand(focusDraft: Boolean = true) {
+        if (!isShowing || isExpanded) return
+        isExpanded = true
+        applyExpandedState()
+        if (focusDraft) {
+            setWindowFocusable(true)
+            focusDraftInput()
+        }
+    }
+
+    /** Collapse the pad back to the small bubble. The draft text is kept. */
+    fun collapse() {
+        if (!isShowing || !isExpanded) return
+        draftEditText?.clearFocus()
+        isExpanded = false
+        applyExpandedState()
+        if (isFocusableMode) {
+            setWindowFocusable(false)
+        }
+    }
+
+    private fun applyExpandedState() {
+        padView?.visibility = if (isExpanded) View.VISIBLE else View.GONE
+        bubbleView?.visibility = if (isExpanded) View.GONE else View.VISIBLE
+        val view = rootView ?: return
+        val params = layoutParams ?: return
+        if (isExpanded) {
+            params.width = WindowManager.LayoutParams.MATCH_PARENT
+            params.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            params.x = 0
+        } else {
+            params.width = WindowManager.LayoutParams.WRAP_CONTENT
+            params.gravity = Gravity.BOTTOM or Gravity.END
+            params.x = dp(12)
+        }
+        params.y = positionYAboveIme(lastImeHeightPx)
+        runCatching { windowManager.updateViewLayout(view, params) }
+    }
+
+    private fun positionYAboveIme(imeHeightPx: Int): Int {
+        val baseY = if (imeHeightPx > 0) imeHeightPx + dp(4) else dp(72)
+        return (baseY + manualOffsetY).coerceAtLeast(dp(8))
     }
 
     fun updateTarget(targetLabel: String?) {
@@ -155,6 +218,9 @@ class FloatingOverlayController(
         val view = rootView ?: return
         runCatching { windowManager.removeViewImmediate(view) }
         rootView = null
+        padView = null
+        bubbleView = null
+        isExpanded = false
         layoutParams = null
         statusBadgeView = null
         draftEditText = null
@@ -167,8 +233,39 @@ class FloatingOverlayController(
         OverlayServiceState.setOverlayVisible(false)
     }
 
-    @SuppressLint("ClickableViewAccessibility")
     private fun buildOverlayView(): View {
+        val pad = buildPadView()
+        padView = pad
+
+        val bubble = TextView(context).apply {
+            text = "✎"
+            contentDescription = "フロート入力を開く（長押しでこのキーボード表示中は出さない）"
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            setTextColor(Color.WHITE)
+            layoutParams = FrameLayout.LayoutParams(dp(52), dp(52))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#2346D9"))
+                setStroke(dp(1.5f), Color.parseColor("#FFFFFF"))
+            }
+            elevation = dp(8).toFloat()
+            setOnClickListener { expand(focusDraft = true) }
+            setOnLongClickListener {
+                onUserDismissed()
+                true
+            }
+        }
+        bubbleView = bubble
+
+        return FrameLayout(context).apply {
+            addView(pad)
+            addView(bubble)
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildPadView(): View {
         val isDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
 
@@ -271,7 +368,7 @@ class FloatingOverlayController(
             bgColor = actionBgColor,
             fgColor = mutedTextColor
         ) {
-            onUserDismissed()
+            collapse()
         }
         headerRow.addView(closeBtn)
         card.addView(headerRow)
@@ -557,6 +654,7 @@ class FloatingOverlayController(
         val count = text.length
         charCountView?.text = context.getString(R.string.floating_char_count, count)
         sendButton?.alpha = if (text.isBlank()) 0.5f else 1.0f
+        bubbleView?.text = if (text.isBlank()) "✎" else "✎•"
     }
 
     private fun focusDraftInput() {
@@ -578,12 +676,15 @@ class FloatingOverlayController(
     private fun updatePositionAboveIme(imeHeightPx: Int) {
         val view = rootView ?: return
         val params = layoutParams ?: return
-        val baseY = if (imeHeightPx > 0) imeHeightPx + dp(4) else dp(72)
-        params.y = (baseY + manualOffsetY).coerceAtLeast(dp(8))
+        params.y = positionYAboveIme(imeHeightPx)
         runCatching { windowManager.updateViewLayout(view, params) }
     }
 
-    private fun createLayoutParams(imeHeightPx: Int, focusable: Boolean): WindowManager.LayoutParams {
+    private fun createLayoutParams(
+        imeHeightPx: Int,
+        focusable: Boolean,
+        expanded: Boolean
+    ): WindowManager.LayoutParams {
         val windowType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
@@ -591,16 +692,24 @@ class FloatingOverlayController(
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        val baseY = if (imeHeightPx > 0) imeHeightPx + dp(4) else dp(72)
         return WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
+            if (expanded) {
+                WindowManager.LayoutParams.MATCH_PARENT
+            } else {
+                WindowManager.LayoutParams.WRAP_CONTENT
+            },
             WindowManager.LayoutParams.WRAP_CONTENT,
             windowType,
             buildWindowFlags(focusable),
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            y = (baseY + manualOffsetY).coerceAtLeast(dp(8))
+            gravity = if (expanded) {
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            } else {
+                Gravity.BOTTOM or Gravity.END
+            }
+            x = if (expanded) 0 else dp(12)
+            y = positionYAboveIme(imeHeightPx)
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
         }
     }
