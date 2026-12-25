@@ -1,9 +1,16 @@
 package com.example.service
 
 import android.accessibilityservice.AccessibilityService
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
@@ -50,6 +57,12 @@ class FloatInputAccessibilityService : AccessibilityService() {
     private var previewModeActive: Boolean = false
     private var lastImeVisible: Boolean = false
 
+    private val reshowReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            reshowOverlay()
+        }
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
 
@@ -69,6 +82,13 @@ class FloatInputAccessibilityService : AccessibilityService() {
                 overlayController.hide()
             }
         )
+
+        registerReceiver(
+            reshowReceiver,
+            IntentFilter(ACTION_RESHOW),
+            Context.RECEIVER_NOT_EXPORTED
+        )
+        postReshowNotification()
 
         OverlayServiceState.setServiceRunning(true)
         OverlayServiceState.refreshPermissions(applicationContext)
@@ -128,6 +148,9 @@ class FloatInputAccessibilityService : AccessibilityService() {
         if (::overlayController.isInitialized) {
             overlayController.hide()
         }
+        runCatching { unregisterReceiver(reshowReceiver) }
+        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+            .cancel(NOTIFICATION_ID)
         OverlayServiceState.setServiceRunning(false)
         serviceScope.cancel()
     }
@@ -511,6 +534,56 @@ class FloatInputAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun postReshowNotification() {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID,
+                    "フロート入力",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply { description = "ボタン再表示用の常駐通知" }
+            )
+        }
+        val reshowIntent = PendingIntent.getBroadcast(
+            this,
+            0,
+            Intent(ACTION_RESHOW).setPackage(packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val openIntent = PendingIntent.getActivity(
+            this,
+            1,
+            packageManager.getLaunchIntentForPackage(packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle("フロート入力")
+            .setContentText("✎ボタンを消したときは「再表示」で呼び戻せます")
+            .setContentIntent(openIntent)
+            .setOngoing(true)
+            .setShowWhen(false)
+            .addAction(
+                Notification.Action.Builder(null, "再表示", reshowIntent).build()
+            )
+            .build()
+        runCatching { manager.notify(NOTIFICATION_ID, notification) }
+    }
+
+    private fun reshowOverlay() {
+        dismissedForCurrentImeSession = false
+        if (isSensitiveBlocked || !Settings.canDrawOverlays(this)) return
+        overlayController.show(
+            targetLabel = cachedTargetLabel,
+            padSize = currentPrefs.padSize,
+            history = currentHistory,
+            imeHeightPx = detectImeHeightPx(),
+            focusImmediately = false,
+            startExpanded = false
+        )
+    }
+
     private fun showPreviewOverlay() {
         if (!Settings.canDrawOverlays(this)) {
             Toast.makeText(this, R.string.system_overlay_need_permission_toast, Toast.LENGTH_SHORT).show()
@@ -551,5 +624,11 @@ class FloatInputAccessibilityService : AccessibilityService() {
             runCatching { node.recycle() }
         }
         cachedTargetNode = null
+    }
+
+    companion object {
+        private const val ACTION_RESHOW = "com.example.floatinput.ACTION_RESHOW"
+        private const val CHANNEL_ID = "float_input_reshow"
+        private const val NOTIFICATION_ID = 4201
     }
 }
