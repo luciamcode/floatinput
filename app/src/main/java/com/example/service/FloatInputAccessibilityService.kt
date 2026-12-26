@@ -126,6 +126,16 @@ class FloatInputAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
 
+        // Protected apps (e.g. PayPay) refuse to run while any non-allowlisted
+        // accessibility service is enabled. Step aside automatically when one
+        // comes to the foreground; re-enabling is a manual settings action.
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            event.packageName?.toString() in AUTO_PAUSE_PACKAGES
+        ) {
+            autoPauseForProtectedApp()
+            return
+        }
+
         // Always update sensitive/target state when external focus or windows change
         when (event.eventType) {
             AccessibilityEvent.TYPE_VIEW_FOCUSED,
@@ -571,6 +581,32 @@ class FloatInputAccessibilityService : AccessibilityService() {
         runCatching { manager.notify(NOTIFICATION_ID, notification) }
     }
 
+    private fun autoPauseForProtectedApp() {
+        overlayController.hide()
+        val settingsIntent = PendingIntent.getActivity(
+            this,
+            2,
+            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle("フロート入力を一時停止しました")
+            .setContentText("PayPayの制限を避けるため自動でOFFにしました。再開はタップして設定から")
+            .setContentIntent(settingsIntent)
+            .setAutoCancel(true)
+            .build()
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        runCatching { manager.notify(PAUSE_NOTIFICATION_ID, notification) }
+        Toast.makeText(
+            this,
+            "PayPayのためフロート入力を一時停止しました",
+            Toast.LENGTH_SHORT
+        ).show()
+        disableSelf()
+    }
+
     private fun reshowOverlay() {
         dismissedForCurrentImeSession = false
         if (isSensitiveBlocked || !Settings.canDrawOverlays(this)) return
@@ -630,5 +666,9 @@ class FloatInputAccessibilityService : AccessibilityService() {
         private const val ACTION_RESHOW = "com.example.floatinput.ACTION_RESHOW"
         private const val CHANNEL_ID = "float_input_reshow"
         private const val NOTIFICATION_ID = 4201
+        private const val PAUSE_NOTIFICATION_ID = 4202
+        private val AUTO_PAUSE_PACKAGES = setOf(
+            "jp.ne.paypay.android.app"
+        )
     }
 }
