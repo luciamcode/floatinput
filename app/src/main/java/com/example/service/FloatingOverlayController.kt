@@ -62,6 +62,10 @@ class FloatingOverlayController(
     private var currentPadSize: FloatingPadSize = FloatingPadSize.STANDARD
     private var currentHistory: List<SentHistoryEntity> = emptyList()
     private var manualOffsetY: Int = 0
+    private val overlayPrefs =
+        context.getSharedPreferences("float_input_overlay", Context.MODE_PRIVATE)
+    private var bubbleOffsetX: Int = overlayPrefs.getInt("bubble_offset_x", 0)
+    private var bubbleOffsetY: Int = overlayPrefs.getInt("bubble_offset_y", 0)
     private var lastImeHeightPx: Int = 0
 
     val isShowing: Boolean
@@ -162,9 +166,10 @@ class FloatingOverlayController(
         } else {
             params.width = WindowManager.LayoutParams.WRAP_CONTENT
             params.gravity = Gravity.BOTTOM or Gravity.END
-            params.x = dp(12)
+            params.x = dp(12) + bubbleOffsetX
         }
-        params.y = positionYAboveIme(lastImeHeightPx)
+        params.y = positionYAboveIme(lastImeHeightPx) +
+            if (isExpanded) 0 else bubbleOffsetY
         runCatching { windowManager.updateViewLayout(view, params) }
     }
 
@@ -254,6 +259,58 @@ class FloatingOverlayController(
             setOnLongClickListener {
                 onUserDismissed()
                 true
+            }
+            var downRawX = 0f
+            var downRawY = 0f
+            var startOffsetX = 0
+            var startOffsetY = 0
+            var dragging = false
+            setOnTouchListener { view, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downRawX = event.rawX
+                        downRawY = event.rawY
+                        startOffsetX = bubbleOffsetX
+                        startOffsetY = bubbleOffsetY
+                        dragging = false
+                        false
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = event.rawX - downRawX
+                        val dy = event.rawY - downRawY
+                        if (!dragging &&
+                            (kotlin.math.abs(dx) > dp(8) || kotlin.math.abs(dy) > dp(8))
+                        ) {
+                            dragging = true
+                            view.cancelLongPress()
+                        }
+                        if (dragging) {
+                            val screenWidth = context.resources.displayMetrics.widthPixels
+                            // Gravity.END: x grows leftwards, y grows upwards.
+                            bubbleOffsetX = (startOffsetX - dx.toInt())
+                                .coerceIn(-dp(12), screenWidth - dp(64))
+                            bubbleOffsetY = (startOffsetY - dy.toInt())
+                                .coerceIn(-dp(240), dp(640))
+                            updatePositionAboveIme(lastImeHeightPx)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        if (dragging) {
+                            overlayPrefs.edit()
+                                .putInt("bubble_offset_x", bubbleOffsetX)
+                                .putInt("bubble_offset_y", bubbleOffsetY)
+                                .apply()
+                            dragging = false
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    else -> false
+                }
             }
         }
         bubbleView = bubble
@@ -676,7 +733,11 @@ class FloatingOverlayController(
     private fun updatePositionAboveIme(imeHeightPx: Int) {
         val view = rootView ?: return
         val params = layoutParams ?: return
-        params.y = positionYAboveIme(imeHeightPx)
+        params.y = positionYAboveIme(imeHeightPx) +
+            if (isExpanded) 0 else bubbleOffsetY
+        if (!isExpanded) {
+            params.x = dp(12) + bubbleOffsetX
+        }
         runCatching { windowManager.updateViewLayout(view, params) }
     }
 
@@ -708,8 +769,8 @@ class FloatingOverlayController(
             } else {
                 Gravity.BOTTOM or Gravity.END
             }
-            x = if (expanded) 0 else dp(12)
-            y = positionYAboveIme(imeHeightPx)
+            x = if (expanded) 0 else dp(12) + bubbleOffsetX
+            y = positionYAboveIme(imeHeightPx) + if (expanded) 0 else bubbleOffsetY
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
         }
     }
